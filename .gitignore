@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Trading project specific
+logs/
+data/
+*.log
+*.csv
+*.json
+*.db
+*.sqlite
+
+# Secrets
+.env
+*.key
+*.pem
+secrets/
+
+# Temporary
+tmp/
+temp/
+*.tmp

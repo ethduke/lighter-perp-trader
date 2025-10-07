@@ -1,0 +1,10 @@
+# Core configuration
+
+# Logging
+LOG_FILE_PATH: "logs/trader.log"
+
+# Lighter Exchange Settings
+LIGHTER_API_URL: "https://mainnet.zklighter.elliot.ai/"
+LIGHTER_WS_URL: "wss://mainnet.zklighter.elliot.ai/stream"
+LIGHTER_API_KEY_INDEX: 2
+LIGHTER_MAX_SLIPPAGE: 0.01
