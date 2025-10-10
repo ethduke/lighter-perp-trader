@@ -1063,22 +1063,6 @@ class LighterExchange:
             logger.error(f"Failed to fetch decimals for market {market_id}: {e}")
             raise
 
-    def _get_base_scale(self, symbol: str) -> int:
-        """Return base unit scale per market.
-
-        Many Lighter markets appear to use 1e5 for BTC sized assets and 1e6 for others.
-        We'll use a conservative mapping and can refine if needed.
-        """
-        mapping = {
-            "BTC": int(1e5),
-            # Reasonable defaults; adjust per discovered market metadata
-            "SOL": int(1e6),
-            "DOGE": int(1e6),
-            "1000PEPE": int(1e6),
-            "LINK": int(1e6),
-            "TRUMP": int(1e6),
-        }
-        return mapping.get(symbol.upper(), int(1e6))
 
     async def _get_estimated_price(self, symbol: str) -> Optional[float]:
         """Estimate current price for symbol without hardcoded constants.
