@@ -10,6 +10,10 @@ from utils.logger import setup_logger
 from lighter import SignerClient
 from datetime import datetime
 
+# Constants
+ORDERBOOKS_API_URL = f"{CONFIG.LIGHTER_API_URL}api/v1/orderBooks"
+API_HEADERS = {"accept": "application/json"}
+
 logger = setup_logger(__name__)
 
 class LighterExchange:
@@ -759,15 +763,52 @@ class LighterExchange:
         mapping = self._get_cached_market_mapping()
         return {symbol.upper(): mid for mid, symbol in mapping.items()}
 
+    async def create_and_save_ticker_mapping(self, path: str = None) -> bool:
+        """Create and save TICKER: MARKET_ID mapping to JSON file."""
+        try:
+            # Discover markets using the new orderBooks API
+            discovered_markets = await self.discover_markets()
+            
+            if not discovered_markets:
+                logger.error("No markets discovered, cannot create ticker mapping")
+                return False
+            
+            # Convert to TICKER: MARKET_ID format
+            ticker_mapping = {}
+            for market_id, symbol in discovered_markets.items():
+                ticker_mapping[symbol] = str(market_id)  # Convert to string for JSON compatibility
+            
+            # Save to file
+            if path is None:
+                path = CONFIG.LIGHTER_MARKETS_FILE
+            
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(ticker_mapping, f, indent=2)
+            
+            logger.info(f"Created and saved ticker mapping ({len(ticker_mapping)} markets) to {path}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to create and save ticker mapping: {e}")
+            return False
+
     def save_market_mapping(self, path: str = None) -> bool:
-        """Persist current market mapping to disk for warm start."""
+        """Persist current market mapping to disk for warm start in TICKER: MARKET_ID format."""
         if path is None:
             path = CONFIG.LIGHTER_MARKETS_FILE
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
+            
+            # Convert to TICKER: MARKET_ID format
+            ticker_mapping = {}
+            market_mapping = self._get_cached_market_mapping()
+            for market_id, symbol in market_mapping.items():
+                ticker_mapping[symbol] = str(market_id)  # Convert to string for JSON compatibility
+            
             with open(path, "w") as f:
-                json.dump(self._get_cached_market_mapping(), f, indent=2)
-            logger.info(f"Saved Lighter market mapping to {path}")
+                json.dump(ticker_mapping, f, indent=2)
+            logger.info(f"Saved Lighter market mapping (TICKER: MARKET_ID) to {path}")
             return True
         except Exception as e:
             logger.warning(f"Failed to save market mapping to {path}: {e}")
@@ -782,8 +823,13 @@ class LighterExchange:
                 with open(path, "r") as f:
                     data = json.load(f)
                 if isinstance(data, dict):
-                    # keys might be strings when loaded from json; coerce to int
-                    self._market_mapping_cache = {int(k): v for k, v in data.items()}
+                    # Handle both old format (market_id: symbol) and new format (symbol: market_id)
+                    if any(k.isdigit() for k in data.keys()):
+                        # Old format: market_id -> symbol
+                        self._market_mapping_cache = {int(k): v for k, v in data.items()}
+                    else:
+                        # New format: symbol -> market_id, convert to market_id -> symbol
+                        self._market_mapping_cache = {int(v): k for k, v in data.items()}
                     logger.info(f"Loaded Lighter market mapping from {path} ({len(self._market_mapping_cache)} markets)")
                     return True
         except Exception as e:
@@ -791,91 +837,56 @@ class LighterExchange:
         return False
 
     async def _fetch_market_info(self) -> Dict[int, str]:
-        """Dynamically fetch market information from the API using comprehensive discovery"""
+        """Dynamically fetch market information from the API using orderBooks discovery ONLY"""
         try:
-            # First try the comprehensive discovery method
+            # Use ONLY the orderBooks API discovery method
             discovered_markets = await self.discover_markets()
             if discovered_markets:
-                logger.info(f"Discovered {len(discovered_markets)} markets using comprehensive discovery")
+                logger.info(f"Discovered {len(discovered_markets)} markets using orderBooks API")
                 return discovered_markets
-            
-            # Fallback to funding rates API if discovery fails
-            logger.info("Falling back to funding rates API for market discovery...")
-            funding_api = lighter.FundingApi(self.api_client)
-            funding_rates_response = await funding_api.funding_rates()
-            
-            # Extract unique market information
-            markets = {}
-            if hasattr(funding_rates_response, 'funding_rates') and funding_rates_response.funding_rates:
-                for rate in funding_rates_response.funding_rates:
-                    market_id = rate.market_id
-                    symbol = rate.symbol
-                    
-                    if market_id not in markets:
-                        markets[market_id] = symbol
-            
-            # Cache the results
-            self._market_mapping_cache = markets
-            
-            logger.info(f"Discovered {len(markets)} markets from Lighter API")
-            return markets
+            else:
+                logger.error("No markets discovered from orderBooks API")
+                return {}
             
         except Exception as e:
-            logger.error(f"Failed to fetch market info: {e}")
+            logger.error(f"Failed to fetch market info from orderBooks API: {e}")
             # Return empty dict if API call fails
             return {}
 
     async def discover_markets(self) -> Dict[int, str]:
-        """Discover all available markets using existing get_funding_rates() method."""
+        """Discover all available markets using orderBooks API endpoint."""
         try:
-            await self._ensure_account_initialized()
+            import aiohttp
             
             discovered_markets = {}
             
-            # Method 1: Use existing get_funding_rates() method
-            logger.info("Discovering markets using funding rates...")
-            try:
-                funding_rates = await self.get_funding_rates()
-                
-                if "error" not in funding_rates:
-                    for symbol, data in funding_rates.items():
-                        market_id = data.get("market_id")
-                        if market_id:
-                            discovered_markets[market_id] = symbol
-                    
-                    if discovered_markets:
-                        logger.info(f"Discovered {len(discovered_markets)} markets from funding rates")
-                        return discovered_markets
+            async with aiohttp.ClientSession() as session:
+                async with session.get(ORDERBOOKS_API_URL, headers=API_HEADERS) as response:
+                    if response.status == 200:
+                        data = await response.json()
                         
-            except Exception as e:
-                logger.warning(f"Funding rates method failed: {e}")
-            
-            # Method 2: Use account positions as fallback
-            logger.info("Discovering markets using account positions...")
-            try:
-                balance = await self.get_real_balance()
-                positions = balance.get('positions', [])
-                
-                for pos in positions:
-                    market_id = pos.get('market_id')
-                    symbol = pos.get('symbol', 'UNKNOWN')
-                    if market_id and symbol != 'UNKNOWN':
-                        discovered_markets[market_id] = symbol
-                
-                if discovered_markets:
-                    logger.info(f"Discovered {len(discovered_markets)} markets from account positions")
-                    return discovered_markets
-                    
-            except Exception as e:
-                logger.warning(f"Account positions method failed: {e}")
-            
-            # Update the cache with discovered markets
-            self._market_mapping_cache = discovered_markets
-            
-            return discovered_markets
-            
+                        if data.get("code") == 200 and "order_books" in data:
+                            for order_book in data["order_books"]:
+                                market_id = order_book.get("market_id")
+                                symbol = order_book.get("symbol")
+                                if market_id is not None and symbol:
+                                    discovered_markets[market_id] = symbol
+                            
+                            logger.info(f"Discovered {len(discovered_markets)} markets from orderBooks API")
+                            
+                            # Update the cache with discovered markets
+                            self._market_mapping_cache = discovered_markets
+                            
+                            return discovered_markets
+                        else:
+                            logger.error(f"Invalid response from orderBooks API: {data}")
+                            return {}
+                    else:
+                        logger.error(f"orderBooks API request failed with status {response.status}")
+                        return {}
+                        
         except Exception as e:
-            logger.error(f"Failed to discover markets: {e}")
+            logger.error(f"Failed to discover markets using orderBooks API: {e}")
             return {}
 
     async def _get_estimated_price_by_market_id(self, market_id: int) -> Optional[float]:
